@@ -1,7 +1,11 @@
 "use server";
 
 import { stripe } from "@/lib/stripe";
-import { getOrderableBySlug, MAX_ORDER_QUANTITY } from "@/lib/pricing";
+import {
+  normalizePaymentOrder,
+  verifyPaymentOrderToken,
+  type PaymentOrderItemInput,
+} from "@/lib/payment-orders";
 
 export type OrderDetails = {
   name: string;
@@ -12,72 +16,72 @@ export type OrderDetails = {
 };
 
 export type CheckoutInput = {
-  compoundSlug: string;
-  quantity: number;
+  items: PaymentOrderItemInput[];
   details: OrderDetails;
+  externalReference?: string;
+  orderToken?: string;
   /** Client-generated UUID so retries of the same order don't create duplicate sessions. */
   idempotencyKey: string;
 };
 
 export async function startCheckoutSession(input: CheckoutInput): Promise<string> {
-  const { compoundSlug, quantity, details, idempotencyKey } = input;
+  const tokenOrder = input.orderToken
+    ? verifyPaymentOrderToken(input.orderToken)
+    : undefined;
+  const order = tokenOrder
+    ? {
+        ...tokenOrder,
+        customer: {
+          name: tokenOrder.customer.name || input.details.name.trim(),
+          email: tokenOrder.customer.email || input.details.email.trim(),
+          matrix: tokenOrder.customer.matrix || input.details.matrix?.trim() || "",
+          batch: tokenOrder.customer.batch || input.details.batch?.trim() || "",
+          notes: tokenOrder.customer.notes || input.details.notes?.trim() || "",
+        },
+      }
+    : normalizePaymentOrder({
+        items: input.items,
+        customer: input.details,
+        externalReference: input.externalReference,
+      });
 
-  // Validate the compound against the server-side catalog (never trust client price).
-  const compound = getOrderableBySlug(compoundSlug);
-  if (!compound) {
-    throw new Error("This compound is not available for online ordering.");
-  }
-
-  // Validate quantity: positive integer, capped over the whole order.
-  const qty = Number(quantity);
-  if (!Number.isInteger(qty) || qty < 1 || qty > MAX_ORDER_QUANTITY) {
-    throw new Error(
-      `Quantity must be a whole number between 1 and ${MAX_ORDER_QUANTITY}.`,
-    );
-  }
-
-  // Basic server-side validation of required customer details.
-  const name = String(details?.name ?? "").trim();
-  const email = String(details?.email ?? "").trim();
+  const name = String(order.customer.name).trim();
+  const email = String(order.customer.email).trim();
   if (!name) throw new Error("A contact name is required.");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("A valid email address is required.");
   }
 
-  // Price is looked up server-side and converted to cents — the client never sets it.
-  const unitAmount = Math.round(compound.price * 100);
-
   const session = await stripe.checkout.sessions.create(
     {
-      // `embedded_page` is correct for stripe-node v21+ (API 2026-03-25.dahlia).
-      ui_mode: "embedded_page",
+      ui_mode: "embedded",
       redirect_on_completion: "never",
       mode: "payment",
       customer_email: email,
-      line_items: [
-        {
-          price_data: {
-            currency: "usd",
-            product_data: {
-              name: `${compound.compound} — Analytical Report`,
-              description: `${compound.method} · per-sample analysis`,
-            },
-            unit_amount: unitAmount,
+      line_items: order.items.map((item) => ({
+        price_data: {
+          currency: order.currency,
+          product_data: {
+            name: `${item.compound} - Superstack Analytical`,
+            description: `${item.method} per-sample analysis`,
           },
-          quantity: qty,
+          unit_amount: Math.round(item.unitAmount * 100),
         },
-      ],
+        quantity: item.quantity,
+      })),
       metadata: {
-        compound: compound.compound,
-        method: compound.method,
-        quantity: String(qty),
+        external_reference: order.externalReference,
+        products: order.items.map((item) => item.slug).join(","),
+        total_quantity: String(
+          order.items.reduce((sum, item) => sum + item.quantity, 0),
+        ),
         contact_name: name,
-        sample_matrix: details.matrix?.trim().slice(0, 200) ?? "",
-        batch_source: details.batch?.trim().slice(0, 200) ?? "",
-        notes: details.notes?.trim().slice(0, 500) ?? "",
+        sample_matrix: order.customer.matrix,
+        batch_source: order.customer.batch,
+        notes: order.customer.notes,
       },
     },
-    { idempotencyKey },
+    { idempotencyKey: input.idempotencyKey },
   );
 
   if (!session.client_secret) {

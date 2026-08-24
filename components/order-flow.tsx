@@ -78,8 +78,7 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
   const order: CheckoutInput | null =
     selected && idempotencyKey
       ? {
-          compoundSlug: slug,
-          quantity,
+          items: [{ slug, quantity }],
           details: { name, email, matrix, batch, notes },
           idempotencyKey,
         }

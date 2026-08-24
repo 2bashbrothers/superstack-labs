@@ -17,8 +17,14 @@ const stripePromise = loadStripe(
 );
 
 export function Checkout({ order }: { order: CheckoutInput }) {
+
+  
+
   const fetchClientSecret = useCallback(
-    () => startCheckoutSession(order),
+    () => {
+      // console.log('JSON ORDER: ', JSON.stringify(order, null, 2));
+      return startCheckoutSession(order);
+    },
     [order],
   );
 

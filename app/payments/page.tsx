@@ -1,16 +1,101 @@
 import type { Metadata } from "next";
+import { AlertTriangleIcon } from "lucide-react";
+
+import {
+  normalizePaymentOrder,
+  parseOrderItemsParam,
+  verifyPaymentOrderToken,
+} from "@/lib/payment-orders";
+import { PaymentsCheckout } from "@/components/payments-checkout";
 
 export const metadata: Metadata = {
   title: "Payments",
+  description:
+    "Review your Superstack Analytical order and complete secure embedded Stripe payment.",
 };
 
-export default function PaymentsPage() {
-  return (
-  <main className="min-h-screen bg-background">
-    <div className="mx-auto max-w-3xl py-16 px-4 sm:py-24 sm:px-6 lg:px-8"> 
-      <h1>Payments</h1>
-      <p>This is the payments page.</p>
-    </div>
-    
-  </main>)
+type PaymentsSearchParams = {
+  order?: string;
+  items?: string;
+  compound?: string;
+  quantity?: string;
+  name?: string;
+  email?: string;
+  matrix?: string;
+  batch?: string;
+  notes?: string;
+  ref?: string;
+};
+
+function buildOrderFromQuery(searchParams: PaymentsSearchParams) {
+  const items =
+    parseOrderItemsParam(searchParams.items).length > 0
+      ? parseOrderItemsParam(searchParams.items)
+      : searchParams.compound
+        ? [
+            {
+              slug: searchParams.compound,
+              quantity: Number(searchParams.quantity ?? 1),
+            },
+          ]
+        : [];
+
+  return normalizePaymentOrder({
+    items,
+    customer: {
+      name: searchParams.name,
+      email: searchParams.email,
+      matrix: searchParams.matrix,
+      batch: searchParams.batch,
+      notes: searchParams.notes,
+    },
+    externalReference: searchParams.ref,
+  });
+}
+
+export default async function PaymentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<PaymentsSearchParams>;
+}) {
+  const params = await searchParams;
+
+  try {
+    const order = params.order
+      ? verifyPaymentOrderToken(params.order)
+      : buildOrderFromQuery(params);
+
+    return <PaymentsCheckout order={order} orderToken={params.order} />;
+  } catch (error) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background px-5 py-12">
+        <div className="w-full max-w-lg rounded-lg border border-border bg-card p-6 shadow-sm">
+          <div className="flex size-11 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+            <AlertTriangleIcon className="size-5" />
+          </div>
+          <h1 className="mt-5 text-2xl font-semibold tracking-tight">
+            We could not load this payment order
+          </h1>
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">
+            {error instanceof Error
+              ? error.message
+              : "The payment link is missing order details or has expired."}
+          </p>
+          <p className="mt-5 rounded-lg bg-secondary/60 p-4 text-xs leading-5 text-muted-foreground">
+            Send orders with a signed payment token from
+            <span className="font-mono text-foreground">
+              {" "}
+              POST /api/payment-orders
+            </span>
+            , or pass catalog identifiers only, for example
+            <span className="font-mono text-foreground">
+              {" "}
+              /payments?items=semaglutide:1
+            </span>
+            .
+          </p>
+        </div>
+      </main>
+    );
+  }
 }
