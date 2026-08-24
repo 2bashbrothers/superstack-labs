@@ -21,9 +21,16 @@ type PaymentsSearchParams = {
   quantity?: string;
   name?: string;
   email?: string;
-  matrix?: string;
-  batch?: string;
-  notes?: string;
+  firstName?: string;
+  lastName?: string;
+  country?: string;
+  address1?: string;
+  address2?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  phone?: string;
+  shipping?: "free" | "express";
   ref?: string;
 };
 
@@ -45,10 +52,17 @@ function buildOrderFromQuery(searchParams: PaymentsSearchParams) {
     customer: {
       name: searchParams.name,
       email: searchParams.email,
-      matrix: searchParams.matrix,
-      batch: searchParams.batch,
-      notes: searchParams.notes,
+      firstName: searchParams.firstName,
+      lastName: searchParams.lastName,
+      country: searchParams.country,
+      address1: searchParams.address1,
+      address2: searchParams.address2,
+      city: searchParams.city,
+      state: searchParams.state,
+      postalCode: searchParams.postalCode,
+      phone: searchParams.phone,
     },
+    shipping: { method: searchParams.shipping },
     externalReference: searchParams.ref,
   });
 }

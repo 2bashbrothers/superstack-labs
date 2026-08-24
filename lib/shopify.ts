@@ -12,6 +12,18 @@ type ShopifyLineItem = {
   properties?: { name: string; value: string }[];
 };
 
+type ShopifyAddress = {
+  first_name?: string;
+  last_name?: string;
+  address1?: string;
+  address2?: string;
+  city?: string;
+  province?: string;
+  zip?: string;
+  country?: string;
+  phone?: string;
+};
+
 type ShopifyOrderResponse = {
   order?: {
     id: number;
@@ -20,6 +32,20 @@ type ShopifyOrderResponse = {
   };
   errors?: unknown;
 };
+
+type ShopifyOAuthResponse = {
+  access_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+};
+
+let cachedShopifyToken:
+  | {
+      token: string;
+      expiresAt: number;
+    }
+  | undefined;
 
 function requireEnv(name: string) {
   const value = process.env[name];
@@ -35,6 +61,65 @@ function shopifyEndpoint(path: string) {
   const apiVersion = process.env.SHOPIFY_ADMIN_API_VERSION ?? "2026-07";
 
   return `https://${shopDomain}/admin/api/${apiVersion}/${path}`;
+}
+
+function shopifyOAuthEndpoint() {
+  return `https://${requireEnv("SHOPIFY_SHOP_DOMAIN")}/admin/oauth/access_token`;
+}
+
+async function getShopifyAccessToken({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedShopifyToken &&
+    cachedShopifyToken.expiresAt - now > 60_000
+  ) {
+    return cachedShopifyToken.token;
+  }
+
+  const clientId = process.env.SHOPIFY_CLIENT_ID;
+  const clientSecret = process.env.SHOPIFY_CLIENT_SECRET;
+  if (clientId && clientSecret) {
+
+    //todo: this should not be sending client_id and secret in the body. These should be query params and then also include grant_type=client_credentials. This is not the correct way to get an access token from Shopify. The correct way is to use the OAuth flow and get an access token from the authorization code. This is just a temporary workaround until we implement the OAuth flow. 
+    const response = await fetch(shopifyOAuthEndpoint(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+      }),
+    });
+    const data = (await response.json()) as ShopifyOAuthResponse;
+
+    if (!response.ok || !data.access_token) {
+      throw new Error(
+        `Shopify OAuth token request failed: ${JSON.stringify(
+          data.error_description ?? data.error ?? data,
+        )}`,
+      );
+    }
+
+    cachedShopifyToken = {
+      token: data.access_token,
+      expiresAt: data.expires_in
+        ? now + data.expires_in * 1000
+        : Number.POSITIVE_INFINITY,
+    };
+
+    return cachedShopifyToken.token;
+  }
+
+  const token = requireEnv("SHOPIFY_ADMIN_ACCESS_TOKEN");
+  cachedShopifyToken = {
+    token,
+    expiresAt: Number.POSITIVE_INFINITY,
+  };
+
+  return token;
 }
 
 function moneyFromCents(amount?: number | null) {
@@ -53,15 +138,23 @@ function firstAndLastName(name?: string | null) {
   };
 }
 
+function isShippingLineItem(lineItem: Stripe.LineItem) {
+  return lineItem.description?.toLowerCase().includes("shipping") ?? false;
+}
+
 function buildLineItem(lineItem: Stripe.LineItem): ShopifyLineItem {
   return {
     title: lineItem.description ?? "Superstack Analytical service",
     price: moneyFromCents(lineItem.price?.unit_amount),
     quantity: lineItem.quantity ?? 1,
     sku: lineItem.price?.product ? String(lineItem.price.product) : undefined,
-    requires_shipping: false,
+    requires_shipping: true,
     taxable: false,
   };
+}
+
+function logShopify(message: string, context?: Record<string, unknown>) {
+  console.log("[shopify-order]", message, context ?? "");
 }
 
 export async function createShopifyOrderFromCheckoutSession({
@@ -74,12 +167,40 @@ export async function createShopifyOrderFromCheckoutSession({
   const email =
     session.customer_details?.email ?? session.customer_email ?? undefined;
   if (!email) {
+    logShopify("Cannot create Shopify order without customer email", {
+      sessionId: session.id,
+    });
     throw new Error("Stripe session is missing a customer email.");
   }
 
+  console.log("[shopify-order] Creating Shopify order from Stripe checkout session", {
+    sessionId: session.id,
+    email,
+    lineItemCount: lineItems.data.length,
+    metadata: session.metadata
+  });
+
   const contactName =
     session.metadata?.contact_name ?? session.customer_details?.name ?? "";
-  const customerName = firstAndLastName(contactName);
+  const customerName = {
+    first_name:
+      session.metadata?.delivery_first_name ??
+      firstAndLastName(contactName).first_name,
+    last_name:
+      session.metadata?.delivery_last_name ??
+      firstAndLastName(contactName).last_name,
+  };
+  const shippingAddress: ShopifyAddress = {
+    first_name: customerName.first_name,
+    last_name: customerName.last_name,
+    address1: session.metadata?.delivery_address_1 || undefined,
+    address2: session.metadata?.delivery_address_2 || undefined,
+    city: session.metadata?.delivery_city || undefined,
+    province: session.metadata?.delivery_state || undefined,
+    zip: session.metadata?.delivery_postal_code || undefined,
+    country: session.metadata?.delivery_country || undefined,
+    phone: session.metadata?.delivery_phone || undefined,
+  };
   const currency = (session.currency ?? "aud").toUpperCase();
   const paymentIntent =
     typeof session.payment_intent === "string"
@@ -99,13 +220,14 @@ export async function createShopifyOrderFromCheckoutSession({
           },
         ]
       : []),
-    ...(session.metadata?.sample_matrix
-      ? [{ name: "Sample matrix", value: session.metadata.sample_matrix }]
+    ...(session.metadata?.shipping_label
+      ? [{ name: "Shipping method", value: session.metadata.shipping_label }]
       : []),
-    ...(session.metadata?.batch_source
-      ? [{ name: "Batch/source", value: session.metadata.batch_source }]
+    ...(session.metadata?.delivery_phone
+      ? [{ name: "Delivery phone", value: session.metadata.delivery_phone }]
       : []),
   ];
+  const shippingAmount = session.metadata?.shipping_amount ?? "0";
 
   const orderPayload = {
     order: {
@@ -122,7 +244,18 @@ export async function createShopifyOrderFromCheckoutSession({
         email,
         ...customerName,
       },
-      line_items: lineItems.data.map(buildLineItem),
+      shipping_address: shippingAddress,
+      billing_address: shippingAddress,
+      line_items: lineItems.data
+        .filter((lineItem) => !isShippingLineItem(lineItem))
+        .map(buildLineItem),
+      shipping_lines: [
+        {
+          title: session.metadata?.shipping_label ?? "Free shipping",
+          price: Number(shippingAmount).toFixed(2),
+          code: session.metadata?.shipping_method ?? "free",
+        },
+      ],
       transactions: [
         {
           kind: "sale",
@@ -140,16 +273,33 @@ export async function createShopifyOrderFromCheckoutSession({
     },
   };
 
-  const response = await fetch(shopifyEndpoint("orders.json"), {
+  logShopify("Creating Shopify order", {
+    sessionId: session.id,
+    lineItemCount: orderPayload.order.line_items.length,
+    amountTotal: session.amount_total,
+    currency,
+    paymentIntent,
+  });
+
+  let token = requireEnv("SHOPIFY_ADMIN_ACCESS_TOKEN");
+  let response = await fetch(shopifyEndpoint("orders.json"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Shopify-Access-Token": requireEnv("SHOPIFY_ADMIN_ACCESS_TOKEN"),
+      "X-Shopify-Access-Token": token,
     },
     body: JSON.stringify(orderPayload),
   });
 
   const data = (await response.json()) as ShopifyOrderResponse;
+  logShopify("Received Shopify order response", {
+    sessionId: session.id,
+    status: response.status,
+    ok: response.ok,
+    shopifyOrderId: data.order?.id,
+    shopifyOrderName: data.order?.name,
+    hasErrors: Boolean(data.errors),
+  });
 
   if (!response.ok || !data.order) {
     throw new Error(

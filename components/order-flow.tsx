@@ -13,7 +13,6 @@ import type { CheckoutInput } from "@/app/actions/stripe";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
   Field,
@@ -34,7 +33,19 @@ import {
 import { Checkout } from "@/components/checkout";
 
 type Step = "configure" | "details" | "payment";
-type DetailErrors = Partial<Record<"name" | "email", string>>;
+type DetailErrors = Partial<
+  Record<
+    | "email"
+    | "firstName"
+    | "lastName"
+    | "address1"
+    | "city"
+    | "state"
+    | "postalCode"
+    | "phone",
+    string
+  >
+>;
 
 const groupedCompounds = pricingCategories
   .map((category) => ({
@@ -58,11 +69,16 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
   );
   const [quantity, setQuantity] = useState<number>(1);
 
-  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [matrix, setMatrix] = useState("");
-  const [batch, setBatch] = useState("");
-  const [notes, setNotes] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [country] = useState("Australia");
+  const [address1, setAddress1] = useState("");
+  const [address2, setAddress2] = useState("");
+  const [city, setCity] = useState("");
+  const [state, setState] = useState("");
+  const [postalCode, setPostalCode] = useState("");
+  const [phone, setPhone] = useState("");
   const [detailErrors, setDetailErrors] = useState<DetailErrors>({});
 
   // A fresh key per confirmed order so a payment retry reuses the same session.
@@ -79,7 +95,19 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
     selected && idempotencyKey
       ? {
           items: [{ slug, quantity }],
-          details: { name, email, matrix, batch, notes },
+          details: {
+            email,
+            firstName,
+            lastName,
+            country,
+            address1,
+            address2,
+            city,
+            state,
+            postalCode,
+            phone,
+            shippingMethod: "free",
+          },
           idempotencyKey,
         }
       : null;
@@ -91,10 +119,16 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
 
   function goToPayment() {
     const next: DetailErrors = {};
-    if (!name.trim()) next.name = "Please enter a contact name.";
     if (!email.trim()) next.email = "Please enter your email.";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))
       next.email = "Please enter a valid email address.";
+    if (!firstName.trim()) next.firstName = "Please enter your first name.";
+    if (!lastName.trim()) next.lastName = "Please enter your last name.";
+    if (!address1.trim()) next.address1 = "Please enter a delivery address.";
+    if (!city.trim()) next.city = "Please enter a city.";
+    if (!state.trim()) next.state = "Please enter a state or province.";
+    if (!postalCode.trim()) next.postalCode = "Please enter a postal code.";
+    if (!phone.trim()) next.phone = "Please enter a phone number.";
     setDetailErrors(next);
     if (Object.keys(next).length > 0) return;
     setIdempotencyKey(crypto.randomUUID());
@@ -208,68 +242,124 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
 
         {step === "details" ? (
           <FieldGroup>
+            <Field data-invalid={!!detailErrors.email || undefined}>
+              <FieldLabel htmlFor="email">Email</FieldLabel>
+              <Input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                aria-invalid={!!detailErrors.email || undefined}
+                className="h-11"
+              />
+              <FieldError>{detailErrors.email}</FieldError>
+            </Field>
+
             <div className="grid gap-5 sm:grid-cols-2">
-              <Field data-invalid={!!detailErrors.name || undefined}>
-                <FieldLabel htmlFor="name">Contact name</FieldLabel>
+              <Field data-invalid={!!detailErrors.firstName || undefined}>
+                <FieldLabel htmlFor="first-name">First name</FieldLabel>
                 <Input
-                  id="name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Your name"
-                  aria-invalid={!!detailErrors.name || undefined}
+                  id="first-name"
+                  value={firstName}
+                  onChange={(e) => setFirstName(e.target.value)}
+                  aria-invalid={!!detailErrors.firstName || undefined}
                   className="h-11"
                 />
-                <FieldError>{detailErrors.name}</FieldError>
+                <FieldError>{detailErrors.firstName}</FieldError>
               </Field>
-              <Field data-invalid={!!detailErrors.email || undefined}>
-                <FieldLabel htmlFor="email">Email</FieldLabel>
+              <Field data-invalid={!!detailErrors.lastName || undefined}>
+                <FieldLabel htmlFor="last-name">Last name</FieldLabel>
                 <Input
-                  id="email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  aria-invalid={!!detailErrors.email || undefined}
+                  id="last-name"
+                  value={lastName}
+                  onChange={(e) => setLastName(e.target.value)}
+                  aria-invalid={!!detailErrors.lastName || undefined}
                   className="h-11"
                 />
-                <FieldError>{detailErrors.email}</FieldError>
+                <FieldError>{detailErrors.lastName}</FieldError>
               </Field>
             </div>
 
             <Field>
-              <FieldLabel htmlFor="matrix">Sample matrix</FieldLabel>
+              <FieldLabel htmlFor="country">Country</FieldLabel>
               <Input
-                id="matrix"
-                value={matrix}
-                onChange={(e) => setMatrix(e.target.value)}
-                placeholder="e.g. Lyophilised powder, reconstituted solution"
-                className="h-11"
-              />
-              <FieldDescription>
-                The physical form of the material you intend to submit.
-              </FieldDescription>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="batch">Batch / source reference</FieldLabel>
-              <Input
-                id="batch"
-                value={batch}
-                onChange={(e) => setBatch(e.target.value)}
-                placeholder="Optional lot or vendor reference"
+                id="country"
+                value={country}
+                readOnly
                 className="h-11"
               />
             </Field>
 
-            <Field>
-              <FieldLabel htmlFor="notes">Notes for the lab</FieldLabel>
-              <Textarea
-                id="notes"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={4}
-                placeholder="Any specific analytical question or handling instructions."
+            <Field data-invalid={!!detailErrors.address1 || undefined}>
+              <FieldLabel htmlFor="address-1">Address</FieldLabel>
+              <Input
+                id="address-1"
+                value={address1}
+                onChange={(e) => setAddress1(e.target.value)}
+                aria-invalid={!!detailErrors.address1 || undefined}
+                className="h-11"
               />
+              <FieldError>{detailErrors.address1}</FieldError>
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="address-2">Apartment, suite, etc.</FieldLabel>
+              <Input
+                id="address-2"
+                value={address2}
+                onChange={(e) => setAddress2(e.target.value)}
+                placeholder="Optional"
+                className="h-11"
+              />
+            </Field>
+
+            <div className="grid gap-5 sm:grid-cols-3">
+              <Field data-invalid={!!detailErrors.city || undefined}>
+                <FieldLabel htmlFor="city">City</FieldLabel>
+                <Input
+                  id="city"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  aria-invalid={!!detailErrors.city || undefined}
+                  className="h-11"
+                />
+                <FieldError>{detailErrors.city}</FieldError>
+              </Field>
+              <Field data-invalid={!!detailErrors.state || undefined}>
+                <FieldLabel htmlFor="state">State / Province</FieldLabel>
+                <Input
+                  id="state"
+                  value={state}
+                  onChange={(e) => setState(e.target.value)}
+                  aria-invalid={!!detailErrors.state || undefined}
+                  className="h-11"
+                />
+                <FieldError>{detailErrors.state}</FieldError>
+              </Field>
+              <Field data-invalid={!!detailErrors.postalCode || undefined}>
+                <FieldLabel htmlFor="postal-code">Postal code</FieldLabel>
+                <Input
+                  id="postal-code"
+                  value={postalCode}
+                  onChange={(e) => setPostalCode(e.target.value)}
+                  aria-invalid={!!detailErrors.postalCode || undefined}
+                  className="h-11"
+                />
+                <FieldError>{detailErrors.postalCode}</FieldError>
+              </Field>
+            </div>
+
+            <Field data-invalid={!!detailErrors.phone || undefined}>
+              <FieldLabel htmlFor="phone">Phone</FieldLabel>
+              <Input
+                id="phone"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                aria-invalid={!!detailErrors.phone || undefined}
+                className="h-11"
+              />
+              <FieldError>{detailErrors.phone}</FieldError>
             </Field>
 
             <div className="flex items-center justify-between border-t border-border pt-6">

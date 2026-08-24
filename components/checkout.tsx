@@ -28,8 +28,22 @@ export function Checkout({ order }: { order: CheckoutInput }) {
     [order],
   );
 
+  // return (
+  //   <div
+  //     id="checkout"
+  //     className="relative z-20 min-h-[24rem] w-full min-w-0 touch-manipulation overflow-visible [&_iframe]:relative [&_iframe]:z-20 [&_iframe]:block [&_iframe]:w-full [&_iframe]:max-w-full"
+  //   >
+  //     <EmbeddedCheckoutProvider
+  //       stripe={stripePromise}
+  //       options={{ fetchClientSecret }}
+  //     >
+  //       <EmbeddedCheckout />
+  //     </EmbeddedCheckoutProvider>
+  //   </div>
+  // );
+
   return (
-    <div id="checkout" className="min-h-[24rem]">
+    <div className="w-full">
       <EmbeddedCheckoutProvider
         stripe={stripePromise}
         options={{ fetchClientSecret }}

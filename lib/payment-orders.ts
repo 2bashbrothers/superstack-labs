@@ -17,14 +17,27 @@ export type PaymentOrderItemInput = {
 export type PaymentCustomerInput = {
   name?: string;
   email?: string;
-  matrix?: string;
-  batch?: string;
-  notes?: string;
+  firstName?: string;
+  lastName?: string;
+  country?: string;
+  address1?: string;
+  address2?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  phone?: string;
+};
+
+export type PaymentShippingMethod = "free" | "express";
+
+export type PaymentShippingInput = {
+  method?: PaymentShippingMethod;
 };
 
 export type PaymentOrderInput = {
   items?: PaymentOrderItemInput[];
   customer?: PaymentCustomerInput;
+  shipping?: PaymentShippingInput;
   externalReference?: string;
 };
 
@@ -41,14 +54,28 @@ export type TrustedPaymentOrderItem = {
 export type TrustedPaymentOrder = {
   items: TrustedPaymentOrderItem[];
   customer: Required<PaymentCustomerInput>;
+  shipping: {
+    method: PaymentShippingMethod;
+    label: string;
+    amount: number;
+  };
   externalReference: string;
   currency: "aud";
   subtotal: number;
+  total: number;
   expiresAt?: number;
 };
 
 const TOKEN_VERSION = "v1";
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+const shippingMethods: Record<
+  PaymentShippingMethod,
+  { label: string; amount: number }
+> = {
+  free: { label: "Free shipping", amount: 0 },
+  express: { label: "Express shipping", amount: 10 },
+};
 
 function clean(value: unknown, max = 200) {
   return String(value ?? "").trim().slice(0, max);
@@ -137,19 +164,36 @@ export function normalizePaymentOrder(input: PaymentOrderInput): TrustedPaymentO
   }
 
   const customer = input.customer ?? {};
+  const shippingMethod =
+    input.shipping?.method && input.shipping.method in shippingMethods
+      ? input.shipping.method
+      : "free";
+  const shipping = {
+    method: shippingMethod,
+    ...shippingMethods[shippingMethod],
+  };
+  const subtotal = resolved.reduce((sum, item) => sum + item.lineTotal, 0);
 
   return {
     items: resolved,
     customer: {
       name: clean(customer.name, 120),
       email: clean(customer.email, 180),
-      matrix: clean(customer.matrix, 200),
-      batch: clean(customer.batch, 200),
-      notes: clean(customer.notes, 500),
+      firstName: clean(customer.firstName, 120),
+      lastName: clean(customer.lastName, 120),
+      country: clean(customer.country, 80) || "Australia",
+      address1: clean(customer.address1, 200),
+      address2: clean(customer.address2, 200),
+      city: clean(customer.city, 120),
+      state: clean(customer.state, 120),
+      postalCode: clean(customer.postalCode, 40),
+      phone: clean(customer.phone, 60),
     },
+    shipping,
     externalReference: clean(input.externalReference, 120),
     currency: "aud",
-    subtotal: resolved.reduce((sum, item) => sum + item.lineTotal, 0),
+    subtotal,
+    total: subtotal + shipping.amount,
   };
 }
 
@@ -206,6 +250,7 @@ export function verifyPaymentOrderToken(token: string): TrustedPaymentOrder {
       quantity: item.quantity,
     })),
     customer: decoded.order.customer,
+    shipping: decoded.order.shipping,
     externalReference: decoded.order.externalReference,
   });
 }
