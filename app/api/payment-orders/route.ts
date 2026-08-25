@@ -18,6 +18,7 @@ export async function POST(request: Request) {
 
     return Response.json({
       checkoutUrl: checkoutUrl.toString(),
+      token,
       order,
     });
   } catch (error) {

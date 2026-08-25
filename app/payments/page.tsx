@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { AlertTriangleIcon } from "lucide-react";
 
 import {
+  createPaymentOrderToken,
   normalizePaymentOrder,
   parseOrderItemsParam,
   verifyPaymentOrderToken,
@@ -31,7 +32,10 @@ type PaymentsSearchParams = {
   postalCode?: string;
   phone?: string;
   shipping?: "free" | "express";
+  discount?: string;
+  discountCode?: string;
   ref?: string;
+  payment?: string;
 };
 
 function buildOrderFromQuery(searchParams: PaymentsSearchParams) {
@@ -63,8 +67,18 @@ function buildOrderFromQuery(searchParams: PaymentsSearchParams) {
       phone: searchParams.phone,
     },
     shipping: { method: searchParams.shipping },
+    discountCode: searchParams.discountCode ?? searchParams.discount,
     externalReference: searchParams.ref,
   });
+}
+
+function loadPaymentPageState(params: PaymentsSearchParams) {
+  return params.order
+    ? {
+        order: verifyPaymentOrderToken(params.order),
+        token: params.order,
+      }
+    : createPaymentOrderToken(buildOrderFromQuery(params));
 }
 
 export default async function PaymentsPage({
@@ -73,16 +87,13 @@ export default async function PaymentsPage({
   searchParams: Promise<PaymentsSearchParams>;
 }) {
   const params = await searchParams;
+  let pageState: ReturnType<typeof loadPaymentPageState>;
 
   try {
-    const order = params.order
-      ? verifyPaymentOrderToken(params.order)
-      : buildOrderFromQuery(params);
-
-    return <PaymentsCheckout order={order} orderToken={params.order} />;
+    pageState = loadPaymentPageState(params);
   } catch (error) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-5 py-12">
+      <main className="flex min-h-screen items-center justify-center bg-white px-5 py-12">
         <div className="w-full max-w-lg rounded-lg border border-border bg-card p-6 shadow-sm">
           <div className="flex size-11 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
             <AlertTriangleIcon className="size-5" />
@@ -112,4 +123,12 @@ export default async function PaymentsPage({
       </main>
     );
   }
+
+  return (
+    <PaymentsCheckout
+      order={pageState.order}
+      orderToken={pageState.token}
+      paymentComplete={params.payment === "complete"}
+    />
+  );
 }

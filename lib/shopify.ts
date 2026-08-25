@@ -2,6 +2,8 @@ import "server-only";
 
 import Stripe from "stripe";
 
+import type { TrustedPaymentOrder } from "@/lib/payment-orders";
+
 type ShopifyLineItem = {
   title: string;
   price: string;
@@ -153,6 +155,23 @@ function buildLineItem(lineItem: Stripe.LineItem): ShopifyLineItem {
   };
 }
 
+function buildPaymentOrderLineItem(item: TrustedPaymentOrder["items"][number]): ShopifyLineItem {
+  return {
+    title: `${item.compound} - Superstack Analytical`,
+    price: item.unitAmount.toFixed(2),
+    quantity: item.quantity,
+    sku: item.slug,
+    requires_shipping: true,
+    taxable: false,
+    properties: [
+      {
+        name: "Method",
+        value: item.method,
+      },
+    ],
+  };
+}
+
 function logShopify(message: string, context?: Record<string, unknown>) {
   console.log("[shopify-order]", message, context ?? "");
 }
@@ -281,8 +300,8 @@ export async function createShopifyOrderFromCheckoutSession({
     paymentIntent,
   });
 
-  let token = requireEnv("SHOPIFY_ADMIN_ACCESS_TOKEN");
-  let response = await fetch(shopifyEndpoint("orders.json"), {
+  const token = requireEnv("SHOPIFY_ADMIN_ACCESS_TOKEN");
+  const response = await fetch(shopifyEndpoint("orders.json"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -294,6 +313,143 @@ export async function createShopifyOrderFromCheckoutSession({
   const data = (await response.json()) as ShopifyOrderResponse;
   logShopify("Received Shopify order response", {
     sessionId: session.id,
+    status: response.status,
+    ok: response.ok,
+    shopifyOrderId: data.order?.id,
+    shopifyOrderName: data.order?.name,
+    hasErrors: Boolean(data.errors),
+  });
+
+  if (!response.ok || !data.order) {
+    throw new Error(
+      `Shopify order creation failed: ${JSON.stringify(data.errors ?? data)}`,
+    );
+  }
+
+  return data.order;
+}
+
+export async function createShopifyOrderFromPaymentIntent({
+  paymentIntent,
+  order,
+}: {
+  paymentIntent: Stripe.PaymentIntent;
+  order: TrustedPaymentOrder;
+}) {
+  const email = paymentIntent.receipt_email ?? order.customer.email;
+  if (!email) {
+    logShopify("Cannot create Shopify order without customer email", {
+      paymentIntentId: paymentIntent.id,
+    });
+    throw new Error("Payment intent is missing a customer email.");
+  }
+
+  const shipping = paymentIntent.shipping;
+  const customerName = {
+    first_name:
+      order.customer.firstName ||
+      firstAndLastName(shipping?.name ?? order.customer.name).first_name,
+    last_name:
+      order.customer.lastName ||
+      firstAndLastName(shipping?.name ?? order.customer.name).last_name,
+  };
+  const shippingAddress: ShopifyAddress = {
+    first_name: customerName.first_name,
+    last_name: customerName.last_name,
+    address1: shipping?.address?.line1 ?? order.customer.address1,
+    address2: shipping?.address?.line2 ?? order.customer.address2,
+    city: shipping?.address?.city ?? order.customer.city,
+    province: shipping?.address?.state ?? order.customer.state,
+    zip: shipping?.address?.postal_code ?? order.customer.postalCode,
+    country: order.customer.country || "Australia",
+    phone: shipping?.phone ?? order.customer.phone,
+  };
+  const currency = paymentIntent.currency.toUpperCase();
+
+  const orderPayload = {
+    order: {
+      email,
+      currency,
+      financial_status: "paid",
+      send_receipt: true,
+      source_name: "stripe",
+      source_identifier: paymentIntent.id,
+      tags: "Stripe, Superstack Payments",
+      note_attributes: [
+        { name: "Stripe Payment Intent", value: paymentIntent.id },
+        { name: "Payment order", value: paymentIntent.metadata.payment_order_id },
+        ...(order.discount
+          ? [{ name: "Discount code", value: order.discount.code }]
+          : []),
+        ...(order.externalReference
+          ? [{ name: "External reference", value: order.externalReference }]
+          : []),
+        { name: "Shipping method", value: order.shipping.label },
+        ...(shippingAddress.phone
+          ? [{ name: "Delivery phone", value: shippingAddress.phone }]
+          : []),
+      ],
+      customer: {
+        email,
+        ...customerName,
+      },
+      shipping_address: shippingAddress,
+      billing_address: shippingAddress,
+      line_items: order.items.map(buildPaymentOrderLineItem),
+      shipping_lines: [
+        {
+          title: order.shipping.label,
+          price: order.shipping.amount.toFixed(2),
+          code: order.shipping.method,
+        },
+      ],
+      discount_codes: order.discount
+        ? [
+            {
+              code: order.discount.code,
+              amount: order.discount.amount.toFixed(2),
+              type: "fixed_amount",
+            },
+          ]
+        : [],
+      transactions: [
+        {
+          kind: "sale",
+          status: "success",
+          amount: moneyFromCents(paymentIntent.amount_received || paymentIntent.amount),
+          currency,
+          gateway: "Stripe",
+          authorization: paymentIntent.id,
+          processed_at: new Date(
+            (paymentIntent.created ?? Math.floor(Date.now() / 1000)) * 1000,
+          ).toISOString(),
+        },
+      ],
+      total_tax: "0.00",
+    },
+  };
+
+  logShopify("Creating Shopify order from payment intent", {
+    paymentIntentId: paymentIntent.id,
+    paymentOrderId: paymentIntent.metadata.payment_order_id,
+    lineItemCount: orderPayload.order.line_items.length,
+    amount: paymentIntent.amount_received || paymentIntent.amount,
+    currency,
+  });
+
+  const token = requireEnv("SHOPIFY_ADMIN_ACCESS_TOKEN");
+  const response = await fetch(shopifyEndpoint("orders.json"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Shopify-Access-Token": token,
+    },
+    body: JSON.stringify(orderPayload),
+  });
+
+  const data = (await response.json()) as ShopifyOrderResponse;
+  logShopify("Received Shopify payment intent order response", {
+    paymentIntentId: paymentIntent.id,
     status: response.status,
     ok: response.ok,
     shopifyOrderId: data.order?.id,

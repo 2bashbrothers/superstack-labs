@@ -6,7 +6,7 @@ import {
   AlertCircleIcon,
   SearchIcon,
 } from "lucide-react";
-import { certificates, findCertificate } from "@/lib/certificates";
+import { findCertificate } from "@/lib/certificates";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 

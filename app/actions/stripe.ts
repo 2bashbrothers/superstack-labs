@@ -1,14 +1,20 @@
 "use server";
 
+import Stripe from "stripe";
+
 import { stripe } from "@/lib/stripe";
+import { emailClaimHash, getDiscountRule } from "@/lib/discounts";
 import {
-  normalizePaymentOrder,
-  verifyPaymentOrderToken,
+  createPaymentOrderToken,
+  getPaymentOrderId,
+  paymentOrderAmountCents,
+  paymentOrderItemsMetadata,
   type PaymentOrderItemInput,
+  verifyPaymentOrderToken,
 } from "@/lib/payment-orders";
 
-function logCheckout(message: string, context?: Record<string, unknown>) {
-  console.log("[stripe-checkout]", message, context ?? "");
+function logPaymentIntent(message: string, context?: Record<string, unknown>) {
+  console.log("[stripe-payment-intent]", message, context ?? "");
 }
 
 export type OrderDetails = {
@@ -22,184 +28,254 @@ export type OrderDetails = {
   state: string;
   postalCode: string;
   phone: string;
-  shippingMethod: "free" | "express";
 };
 
-export type CheckoutInput = {
+export type PreparePaymentOrderInput = {
+  orderToken: string;
+  details: OrderDetails;
+};
+
+export type CreatePaymentOrderForCheckoutInput = {
   items: PaymentOrderItemInput[];
   details: OrderDetails;
+  shippingMethod?: "free" | "express";
+  discountCode?: string;
   externalReference?: string;
-  orderToken?: string;
-  /** Client-generated UUID so retries of the same order don't create duplicate sessions. */
-  idempotencyKey: string;
 };
 
-export async function startCheckoutSession(input: CheckoutInput): Promise<string> {
-  try {
-    logCheckout("Starting checkout session creation", {
-      itemCount: input.items.length,
-      hasOrderToken: Boolean(input.orderToken),
-      hasExternalReference: Boolean(input.externalReference),
-      idempotencyKey: input.idempotencyKey,
-    });
+export type PaymentOrderPaymentState = {
+  status: Stripe.PaymentIntent.Status | "not_started";
+  clientSecret: string | null;
+};
 
-    const tokenOrder = input.orderToken
-      ? verifyPaymentOrderToken(input.orderToken)
-      : undefined;
-    const order = tokenOrder
-        ? {
-          ...tokenOrder,
-          customer: {
-            name:
-              tokenOrder.customer.name ||
-              `${input.details.firstName} ${input.details.lastName}`.trim(),
-            email: tokenOrder.customer.email || input.details.email.trim(),
-            firstName:
-              tokenOrder.customer.firstName || input.details.firstName.trim(),
-            lastName:
-              tokenOrder.customer.lastName || input.details.lastName.trim(),
-            country: tokenOrder.customer.country || input.details.country.trim(),
-            address1:
-              tokenOrder.customer.address1 || input.details.address1.trim(),
-            address2:
-              tokenOrder.customer.address2 ||
-              input.details.address2?.trim() ||
-              "",
-            city: tokenOrder.customer.city || input.details.city.trim(),
-            state: tokenOrder.customer.state || input.details.state.trim(),
-            postalCode:
-              tokenOrder.customer.postalCode || input.details.postalCode.trim(),
-            phone: tokenOrder.customer.phone || input.details.phone.trim(),
-          },
-          shipping: {
-            method: input.details.shippingMethod,
-            label:
-              input.details.shippingMethod === "express"
-                ? "Express shipping"
-                : "Free shipping",
-            amount: input.details.shippingMethod === "express" ? 10 : 0,
-          },
-        }
-      : normalizePaymentOrder({
-          items: input.items,
-          customer: input.details,
-          shipping: { method: input.details.shippingMethod },
-          externalReference: input.externalReference,
-        });
+export async function previewPaymentOrderDiscount({
+  items,
+  shippingMethod = "free",
+  discountCode,
+}: {
+  items: PaymentOrderItemInput[];
+  shippingMethod?: "free" | "express";
+  discountCode: string;
+}) {
+  return createPaymentOrderToken({
+    items,
+    shipping: { method: shippingMethod },
+    discountCode,
+  }).order.discount;
+}
 
-    logCheckout("Normalized checkout order", {
-      itemCount: order.items.length,
-      products: order.items.map((item) => item.slug).join(","),
-      subtotal: order.subtotal,
-      currency: order.currency,
-      totalQuantity: order.items.reduce((sum, item) => sum + item.quantity, 0),
-    });
-
-    const firstName = String(order.customer.firstName).trim();
-    const lastName = String(order.customer.lastName).trim();
-    const name = [firstName, lastName].filter(Boolean).join(" ");
-    const email = String(order.customer.email).trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new Error("A valid email address is required.");
-    }
-    if (!firstName) throw new Error("A first name is required.");
-    if (!lastName) throw new Error("A last name is required.");
-    if (!order.customer.address1) throw new Error("A delivery address is required.");
-    if (!order.customer.city) throw new Error("A delivery city is required.");
-    if (!order.customer.state) throw new Error("A state or province is required.");
-    if (!order.customer.postalCode) throw new Error("A postal code is required.");
-    if (!order.customer.phone) throw new Error("A phone number is required.");
-
-    const shippingLineItem =
-      order.shipping.amount > 0
-        ? [
-            {
-              price_data: {
-                currency: order.currency,
-                product_data: {
-                  name: order.shipping.label,
-                  description: "Delivery for this order",
-                },
-                unit_amount: Math.round(order.shipping.amount * 100),
-              },
-              quantity: 1,
-            },
-          ]
-        : [];
-
-    const session = await stripe.checkout.sessions.create(
-      {
-        ui_mode: "embedded_page",
-        redirect_on_completion: "never",
-        mode: "payment",
-        customer_email: email,
-        line_items: [
-          ...order.items.map((item) => ({
-            price_data: {
-              currency: order.currency,
-              product_data: {
-                name: `${item.compound} - Superstack Analytical`,
-                description: `${item.method} per-sample analysis`,
-              },
-              unit_amount: Math.round(item.unitAmount * 100),
-            },
-            quantity: item.quantity,
-          })),
-          ...shippingLineItem,
-        ],
-        metadata: {
-          external_reference: order.externalReference,
-          products: order.items.map((item) => item.slug).join(","),
-          total_quantity: String(
-            order.items.reduce((sum, item) => sum + item.quantity, 0),
-          ),
-          contact_name: name,
-          delivery_first_name: firstName,
-          delivery_last_name: lastName,
-          delivery_country: order.customer.country,
-          delivery_address_1: order.customer.address1,
-          delivery_address_2: order.customer.address2,
-          delivery_city: order.customer.city,
-          delivery_state: order.customer.state,
-          delivery_postal_code: order.customer.postalCode,
-          delivery_phone: order.customer.phone,
-          shipping_method: order.shipping.method,
-          shipping_label: order.shipping.label,
-          shipping_amount: String(order.shipping.amount),
-        },
-      },
-      { idempotencyKey: input.idempotencyKey },
-    );
-
-    logCheckout("Created checkout session", {
-      sessionId: session.id,
-      paymentStatus: session.payment_status,
-      amountTotal: session.amount_total,
-      currency: session.currency,
-      hasClientSecret: Boolean(session.client_secret),
-    });
-
-    if (!session.client_secret) {
-      throw new Error("Stripe did not return a client secret for checkout.");
-    }
-
-    return session.client_secret;
-  } catch (error) {
-    const stripeError = error as {
-      type?: string;
-      code?: string;
-      statusCode?: number;
-      requestId?: string;
-      message?: string;
-    };
-    logCheckout("Checkout session creation failed", {
-      type: stripeError.type,
-      code: stripeError.code,
-      statusCode: stripeError.statusCode,
-      requestId: stripeError.requestId,
-      message: stripeError.message,
-    });
-
-    throw error;
+function validateDetails(details: OrderDetails) {
+  const email = details.email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error("A valid email address is required.");
   }
+  if (!details.firstName.trim()) throw new Error("A first name is required.");
+  if (!details.lastName.trim()) throw new Error("A last name is required.");
+  if (!details.address1.trim()) throw new Error("A delivery address is required.");
+  if (!details.city.trim()) throw new Error("A delivery city is required.");
+  if (!details.state.trim()) throw new Error("A state or province is required.");
+  if (!details.postalCode.trim()) throw new Error("A postal code is required.");
+  if (!details.phone.trim()) throw new Error("A phone number is required.");
+
+  return {
+    email,
+    firstName: details.firstName.trim(),
+    lastName: details.lastName.trim(),
+    country: details.country.trim() || "Australia",
+    address1: details.address1.trim(),
+    address2: details.address2?.trim() ?? "",
+    city: details.city.trim(),
+    state: details.state.trim(),
+    postalCode: details.postalCode.trim(),
+    phone: details.phone.trim(),
+  };
+}
+
+async function findReusablePaymentIntent(paymentOrderId: string) {
+  const existing = await stripe.paymentIntents.search({
+    query: `metadata['payment_order_id']:'${paymentOrderId}'`,
+    limit: 10,
+  });
+
+  return existing.data.find(
+    (intent) =>
+      intent.status !== "canceled" &&
+      intent.status !== "requires_capture",
+  );
+}
+
+async function assertDiscountClaimAllowed({
+  code,
+  email,
+}: {
+  code?: string;
+  email: string;
+}) {
+  const rule = getDiscountRule(code);
+  if (!rule?.oncePerEmail) return;
+
+  const customerEmailHash = emailClaimHash(email);
+  const claimed = await stripe.paymentIntents.search({
+    query: `metadata['discount_code']:'${rule.code}' AND metadata['customer_email_hash']:'${customerEmailHash}' AND status:'succeeded'`,
+    limit: 1,
+  });
+
+  if (claimed.data.length > 0) {
+    throw new Error("This discount code has already been used for this email.");
+  }
+}
+
+export async function getPaymentOrderPaymentState(
+  orderToken: string,
+): Promise<PaymentOrderPaymentState> {
+  verifyPaymentOrderToken(orderToken);
+  const paymentOrderId = getPaymentOrderId(orderToken);
+  const paymentIntent = await findReusablePaymentIntent(paymentOrderId);
+
+  return {
+    status: paymentIntent?.status ?? "not_started",
+    clientSecret:
+      paymentIntent?.status === "succeeded"
+        ? null
+        : paymentIntent?.client_secret ?? null,
+  };
+}
+
+export async function createPaymentOrderForCheckout(
+  input: CreatePaymentOrderForCheckoutInput,
+) {
+  const details = validateDetails(input.details);
+
+  return createPaymentOrderToken({
+    items: input.items,
+    customer: {
+      name: `${details.firstName} ${details.lastName}`.trim(),
+      email: details.email,
+      firstName: details.firstName,
+      lastName: details.lastName,
+      country: details.country,
+      address1: details.address1,
+      address2: details.address2,
+      city: details.city,
+      state: details.state,
+      postalCode: details.postalCode,
+      phone: details.phone,
+    },
+    shipping: { method: input.shippingMethod ?? "free" },
+    discountCode: input.discountCode,
+    externalReference: input.externalReference,
+  });
+}
+
+export async function preparePaymentOrderPayment(
+  input: PreparePaymentOrderInput,
+): Promise<PaymentOrderPaymentState> {
+  const order = verifyPaymentOrderToken(input.orderToken);
+  const details = validateDetails(input.details);
+  const paymentOrderId = getPaymentOrderId(input.orderToken);
+  const amount = paymentOrderAmountCents(order);
+
+  await assertDiscountClaimAllowed({
+    code: order.discount?.code,
+    email: details.email,
+  });
+
+  if (amount <= 0) {
+    throw new Error("Payment order total must be greater than zero.");
+  }
+
+  const shipping: Stripe.PaymentIntentCreateParams.Shipping = {
+    name: `${details.firstName} ${details.lastName}`.trim(),
+    phone: details.phone,
+    address: {
+      line1: details.address1,
+      line2: details.address2 || undefined,
+      city: details.city,
+      state: details.state,
+      postal_code: details.postalCode,
+      country: "AU",
+    },
+  };
+
+  const metadata = {
+    payment_order_id: paymentOrderId,
+    payment_order_items: paymentOrderItemsMetadata(order),
+    external_reference: order.externalReference,
+    shipping_method: order.shipping.method,
+    shipping_label: order.shipping.label,
+    shipping_amount: String(order.shipping.amount),
+    discount_code: order.discount?.code ?? "",
+    discount_label: order.discount?.label ?? "",
+    discount_amount: String(order.discount?.amount ?? 0),
+    customer_email_hash: emailClaimHash(details.email),
+  };
+
+  const existingIntent = await findReusablePaymentIntent(paymentOrderId);
+  if (existingIntent) {
+    logPaymentIntent("Reusing payment intent", {
+      paymentOrderId,
+      paymentIntentId: existingIntent.id,
+      status: existingIntent.status,
+      amount: existingIntent.amount,
+    });
+
+    if (existingIntent.status === "succeeded") {
+      return { status: existingIntent.status, clientSecret: null };
+    }
+
+    if (
+      existingIntent.status === "requires_payment_method" ||
+      existingIntent.status === "requires_confirmation"
+    ) {
+      const updatedIntent = await stripe.paymentIntents.update(existingIntent.id, {
+        amount,
+        currency: order.currency,
+        receipt_email: details.email,
+        shipping,
+        metadata: {
+          ...existingIntent.metadata,
+          ...metadata,
+        },
+      });
+
+      return {
+        status: updatedIntent.status,
+        clientSecret: updatedIntent.client_secret,
+      };
+    }
+
+    return {
+      status: existingIntent.status,
+      clientSecret: existingIntent.client_secret,
+    };
+  }
+
+  const paymentIntent = await stripe.paymentIntents.create(
+    {
+      amount,
+      currency: order.currency,
+      automatic_payment_methods: {
+        enabled: true,
+      },
+      receipt_email: details.email,
+      shipping,
+      metadata,
+    },
+    {
+      idempotencyKey: `payment-order:${paymentOrderId}:payment-intent`,
+    },
+  );
+
+  logPaymentIntent("Created payment intent", {
+    paymentOrderId,
+    paymentIntentId: paymentIntent.id,
+    amount: paymentIntent.amount,
+    currency: paymentIntent.currency,
+    status: paymentIntent.status,
+  });
+
+  return {
+    status: paymentIntent.status,
+    clientSecret: paymentIntent.client_secret,
+  };
 }

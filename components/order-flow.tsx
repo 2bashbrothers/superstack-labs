@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon } from "lucide-react";
 
 import {
@@ -9,8 +9,13 @@ import {
   pricingCategories,
   slugify,
 } from "@/lib/pricing";
-import type { CheckoutInput } from "@/app/actions/stripe";
+import {
+  createPaymentOrderForCheckout,
+  previewPaymentOrderDiscount,
+  type OrderDetails,
+} from "@/app/actions/stripe";
 import { cn } from "@/lib/utils";
+import { AddressAutocomplete } from "@/components/address-autocomplete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -46,6 +51,11 @@ type DetailErrors = Partial<
     string
   >
 >;
+type AppliedDiscountState = {
+  code: string;
+  label: string;
+  amount: number;
+};
 
 const groupedCompounds = pricingCategories
   .map((category) => ({
@@ -59,6 +69,11 @@ const steps: { id: Step; label: string }[] = [
   { id: "details", label: "Details" },
   { id: "payment", label: "Payment" },
 ];
+
+const shippingOptions = {
+  free: { label: "Free shipping", amount: 0 },
+  express: { label: "Express shipping", amount: 10 },
+} as const;
 
 export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
   const [step, setStep] = useState<Step>("configure");
@@ -79,38 +94,40 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
   const [state, setState] = useState("");
   const [postalCode, setPostalCode] = useState("");
   const [phone, setPhone] = useState("");
+  const [shippingMethod, setShippingMethod] =
+    useState<keyof typeof shippingOptions>("free");
+  const [discountCode, setDiscountCode] = useState("");
+  const [appliedDiscount, setAppliedDiscount] =
+    useState<AppliedDiscountState>();
+  const [discountError, setDiscountError] = useState("");
   const [detailErrors, setDetailErrors] = useState<DetailErrors>({});
 
-  // A fresh key per confirmed order so a payment retry reuses the same session.
-  const [idempotencyKey, setIdempotencyKey] = useState<string>("");
+  const [paymentOrderToken, setPaymentOrderToken] = useState("");
+  const [paymentOrderError, setPaymentOrderError] = useState("");
+  const [isCreatingPaymentOrder, startCreatingPaymentOrder] = useTransition();
+  const [isApplyingDiscount, startApplyingDiscount] = useTransition();
 
   const selected = useMemo(
     () => orderableCompounds.find((r) => slugify(r.compound) === slug),
     [slug],
   );
 
-  const total = selected ? selected.price * quantity : 0;
+  const subtotal = selected ? selected.price * quantity : 0;
+  const shipping = shippingOptions[shippingMethod];
+  const total = subtotal - (appliedDiscount?.amount ?? 0) + shipping.amount;
 
-  const order: CheckoutInput | null =
-    selected && idempotencyKey
-      ? {
-          items: [{ slug, quantity }],
-          details: {
-            email,
-            firstName,
-            lastName,
-            country,
-            address1,
-            address2,
-            city,
-            state,
-            postalCode,
-            phone,
-            shippingMethod: "free",
-          },
-          idempotencyKey,
-        }
-      : null;
+  const paymentDetails: OrderDetails = {
+    email,
+    firstName,
+    lastName,
+    country,
+    address1,
+    address2,
+    city,
+    state,
+    postalCode,
+    phone,
+  };
 
   function goToDetails() {
     if (!selected) return;
@@ -131,13 +148,59 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
     if (!phone.trim()) next.phone = "Please enter a phone number.";
     setDetailErrors(next);
     if (Object.keys(next).length > 0) return;
-    setIdempotencyKey(crypto.randomUUID());
-    setStep("payment");
+    setPaymentOrderError("");
+    startCreatingPaymentOrder(async () => {
+      try {
+        const paymentOrder = await createPaymentOrderForCheckout({
+          items: [{ slug, quantity }],
+          details: paymentDetails,
+          shippingMethod,
+          discountCode,
+        });
+        setPaymentOrderToken(paymentOrder.token);
+        setStep("payment");
+      } catch (error) {
+        setPaymentOrderError(
+          error instanceof Error
+            ? error.message
+            : "Unable to create payment order.",
+        );
+      }
+    });
   }
 
   function clampQuantity(value: number) {
     if (Number.isNaN(value)) return 1;
     return Math.min(MAX_ORDER_QUANTITY, Math.max(1, Math.floor(value)));
+  }
+
+  function applyDiscount() {
+    if (!selected) return;
+    setDiscountError("");
+    setPaymentOrderError("");
+
+    if (!discountCode.trim()) {
+      setAppliedDiscount(undefined);
+      return;
+    }
+
+    startApplyingDiscount(async () => {
+      try {
+        const discount = await previewPaymentOrderDiscount({
+          items: [{ slug, quantity }],
+          shippingMethod,
+          discountCode,
+        });
+        setAppliedDiscount(discount);
+      } catch (error) {
+        setAppliedDiscount(undefined);
+        setDiscountError(
+          error instanceof Error
+            ? error.message
+            : "Unable to apply discount code.",
+        );
+      }
+    });
   }
 
   const currentIndex = steps.findIndex((s) => s.id === step);
@@ -293,11 +356,18 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
 
             <Field data-invalid={!!detailErrors.address1 || undefined}>
               <FieldLabel htmlFor="address-1">Address</FieldLabel>
-              <Input
+              <AddressAutocomplete
                 id="address-1"
                 value={address1}
-                onChange={(e) => setAddress1(e.target.value)}
-                aria-invalid={!!detailErrors.address1 || undefined}
+                onChange={setAddress1}
+                onSelect={(selectedAddress) => {
+                  setAddress1(selectedAddress.addressLine1);
+                  setAddress2(selectedAddress.addressLine2);
+                  setCity(selectedAddress.locality);
+                  setState(selectedAddress.province);
+                  setPostalCode(selectedAddress.postalCode);
+                }}
+                invalid={!!detailErrors.address1}
                 className="h-11"
               />
               <FieldError>{detailErrors.address1}</FieldError>
@@ -362,6 +432,69 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
               <FieldError>{detailErrors.phone}</FieldError>
             </Field>
 
+            <Field>
+              <FieldLabel>Shipping method</FieldLabel>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(Object.keys(shippingOptions) as Array<keyof typeof shippingOptions>).map(
+                  (method) => {
+                    const option = shippingOptions[method];
+                    const selectedShipping = shippingMethod === method;
+
+                    return (
+                      <button
+                        key={method}
+                        type="button"
+                        onClick={() => {
+                          setShippingMethod(method);
+                          setPaymentOrderToken("");
+                        }}
+                        className={cn(
+                          "flex items-center justify-between rounded-lg border p-3 text-left text-sm transition-colors",
+                          selectedShipping
+                            ? "border-primary bg-primary/5 ring-1 ring-primary"
+                            : "border-border bg-background hover:border-primary/50",
+                        )}
+                        aria-pressed={selectedShipping}
+                      >
+                        <span className="font-medium">{option.label}</span>
+                        <span className="tabular">
+                          {option.amount === 0 ? "Free" : `$${option.amount}`}
+                        </span>
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="order-discount-code">Discount code</FieldLabel>
+              <div className="flex gap-2">
+                <Input
+                  id="order-discount-code"
+                  value={discountCode}
+                  onChange={(event) => {
+                    setDiscountCode(event.target.value);
+                    setAppliedDiscount(undefined);
+                    setDiscountError("");
+                    setPaymentOrderToken("");
+                  }}
+                  placeholder="SUPERSTACK10"
+                  className="h-11 uppercase"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={applyDiscount}
+                  disabled={isApplyingDiscount || !selected}
+                  className="h-11 shrink-0"
+                >
+                  {isApplyingDiscount ? "Applying" : "Apply"}
+                </Button>
+              </div>
+              <FieldError>{discountError}</FieldError>
+            </Field>
+
             <div className="flex items-center justify-between border-t border-border pt-6">
               <Button
                 variant="ghost"
@@ -371,15 +504,22 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
                 <ArrowLeftIcon data-icon="inline-start" />
                 Back
               </Button>
-              <Button onClick={goToPayment} className="h-12 px-6 text-[15px]">
-                Continue to payment
+              <Button
+                onClick={goToPayment}
+                disabled={isCreatingPaymentOrder}
+                className="h-12 px-6 text-[15px]"
+              >
+                {isCreatingPaymentOrder ? "Creating payment order" : "Continue to payment"}
                 <ArrowRightIcon data-icon="inline-end" />
               </Button>
             </div>
+            {paymentOrderError ? (
+              <p className="text-sm text-destructive">{paymentOrderError}</p>
+            ) : null}
           </FieldGroup>
         ) : null}
 
-        {step === "payment" && order ? (
+        {step === "payment" && selected && paymentOrderToken ? (
           <div>
             <Button
               variant="ghost"
@@ -389,7 +529,11 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
               <ArrowLeftIcon data-icon="inline-start" />
               Edit order
             </Button>
-            <Checkout order={order} />
+            <Checkout
+              amountLabel={`$${total.toLocaleString()} AUD`}
+              details={paymentDetails}
+              orderToken={paymentOrderToken}
+            />
           </div>
         ) : null}
       </div>
@@ -425,6 +569,22 @@ export function OrderFlow({ initialSlug }: { initialSlug?: string }) {
                 <dt className="text-muted-foreground">Samples</dt>
                 <dd className="tabular font-medium">{quantity}</dd>
               </div>
+              <div className="flex items-center justify-between gap-4">
+                <dt className="text-muted-foreground">{shipping.label}</dt>
+                <dd className="tabular font-medium">
+                  {shipping.amount === 0 ? "Free" : `$${shipping.amount}`}
+                </dd>
+              </div>
+              {appliedDiscount ? (
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-muted-foreground">
+                    {appliedDiscount.label}
+                  </dt>
+                  <dd className="tabular font-medium text-primary">
+                    -${appliedDiscount.amount.toLocaleString()}
+                  </dd>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
                 <dt className="font-medium">Total</dt>
                 <dd className="tabular text-lg font-semibold">

@@ -10,6 +10,7 @@ export type PricingCategory =
 
 export type PricingRow = {
   compound: string;
+  title?: string;
   category: PricingCategory;
   price: number;
   method: string;
@@ -28,11 +29,11 @@ export const pricingCategories: PricingCategory[] = [
 
 export const pricing: PricingRow[] = [
   // GLP-1 Peptides
-  { compound: "Semaglutide", category: "GLP-1 Peptides", price: 300, method: "RP-HPLC + MS" },
-  { compound: "Tirzepatide", category: "GLP-1 Peptides", price: 300, method: "RP-HPLC + MS" },
-  { compound: "Retatrutide", category: "GLP-1 Peptides", price: 320, method: "RP-HPLC + MS" },
-  { compound: "Liraglutide", category: "GLP-1 Peptides", price: 300, method: "RP-HPLC + MS" },
-  { compound: "Cagrilintide", category: "GLP-1 Peptides", price: 320, method: "RP-HPLC + MS" },
+  { compound: "Semaglutide", title: "Semaglutide", category: "GLP-1 Peptides", price: 199, method: "RP-HPLC + MS" },
+  { compound: "Tirzepatide", title: "Semaglutide", category: "GLP-1 Peptides", price: 199, method: "RP-HPLC + MS" },
+  { compound: "Retatrutide", title: "Semaglutide", category: "GLP-1 Peptides", price: 199, method: "RP-HPLC + MS" },
+  { compound: "Liraglutide", title: "Semaglutide", category: "GLP-1 Peptides", price: 199, method: "RP-HPLC + MS" },
+  { compound: "Cagrilintide", title: "Semaglutide", category: "GLP-1 Peptides", price: 199, method: "RP-HPLC + MS" },
 
   // Research Peptides
   { compound: "BPC-157", category: "Research Peptides", price: 250, method: "RP-HPLC + MS" },

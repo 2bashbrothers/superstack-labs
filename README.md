@@ -1,36 +1,87 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+This is a Next.js headless Shopify storefront with a custom payment-order checkout flow.
 
 ## Getting Started
 
 First, run the development server:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
 pnpm dev
-# or
-bun dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Stripe Payment Element
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The public checkout identifier is the signed payment-order token returned by:
 
-## Learn More
+```bash
+POST /api/payment-orders
+```
 
-To learn more about Next.js, take a look at the following resources:
+The payment page continues to open as:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```text
+/payments?order={paymentOrderToken}
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The backend verifies the token, creates or reuses a Stripe PaymentIntent using the server-side payment-order amount, and returns only the PaymentIntent client secret to the browser.
 
-## Deploy on Vercel
+Required environment variables:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```env
+NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+PAYMENT_ORDER_SIGNING_SECRET=
+SHOPIFY_SHOP_DOMAIN=
+SHOPIFY_ADMIN_ACCESS_TOKEN=
+SHOPIFY_ADMIN_API_VERSION=
+EXPERIAN_AUTH_TOKEN=
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+For local webhook testing:
+
+```bash
+stripe listen --forward-to localhost:3000/api/stripe/webhook
+```
+
+Copy the generated `whsec_...` value into `STRIPE_WEBHOOK_SECRET`.
+
+## Discounts
+
+Discount codes are validated server-side before the payment-order token is
+signed. The current built-in code is:
+
+```text
+SUPERSTACK10
+```
+
+It applies 10% off the order subtotal. The discount is stored in the signed
+payment order, copied to Stripe PaymentIntent metadata, and included on the
+Shopify order payload.
+
+For true one-time or once-per-customer discounts, use durable storage with a
+unique claim boundary, for example:
+
+```text
+discount_claims(discount_code, normalized_email_hash)
+UNIQUE(discount_code, normalized_email_hash)
+```
+
+Reserve the claim before creating the PaymentIntent, mark it redeemed from the
+`payment_intent.succeeded` webhook, and release or expire abandoned pending
+claims. The current implementation also performs a best-effort Stripe metadata
+search for previously succeeded PaymentIntents with the same discount code and
+hashed email.
+
+## Address Lookup
+
+Australian address autocomplete is proxied through:
+
+```text
+GET /api/address/search?query=310%20Hay%20Street
+GET /api/address/format?formatUrl={experianFormatUrl}
+```
+
+Set `EXPERIAN_AUTH_TOKEN` to the Experian `auth-token` value. The browser never
+receives this token.

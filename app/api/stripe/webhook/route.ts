@@ -1,6 +1,11 @@
 import Stripe from "stripe";
 
-import { createShopifyOrderFromCheckoutSession } from "@/lib/shopify";
+import {
+  normalizePaymentOrder,
+  parsePaymentOrderItemsMetadata,
+  paymentOrderAmountCents,
+} from "@/lib/payment-orders";
+import { createShopifyOrderFromPaymentIntent } from "@/lib/shopify";
 import { stripe } from "@/lib/stripe";
 
 export const runtime = "nodejs";
@@ -12,97 +17,144 @@ type FulfillmentResult = {
   shopifyOrderName?: string;
 };
 
-const checkoutSessionFulfillments = new Map<string, Promise<FulfillmentResult>>();
+const paymentIntentFulfillments = new Map<string, Promise<FulfillmentResult>>();
 
 function logWebhook(message: string, context?: Record<string, unknown>) {
   console.log("[stripe-webhook]", message, context ?? "");
 }
 
-async function fulfillCheckoutSession(
-  sessionId: string,
+async function fulfillPaymentIntent(
+  paymentIntentId: string,
 ): Promise<FulfillmentResult> {
-  const session = await stripe.checkout.sessions.retrieve(sessionId, {
-    expand: ["payment_intent"],
-  });
-  logWebhook("Retrieved checkout session", {
-    sessionId: session.id,
-    paymentStatus: session.payment_status,
-    amountTotal: session.amount_total,
-    currency: session.currency,
-    hasShopifyOrderId: Boolean(session.metadata?.shopify_order_id),
+  const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+
+  logWebhook("Retrieved payment intent", {
+    paymentIntentId: paymentIntent.id,
+    status: paymentIntent.status,
+    amount: paymentIntent.amount,
+    currency: paymentIntent.currency,
+    paymentOrderId: paymentIntent.metadata.payment_order_id,
+    hasShopifyOrderId: Boolean(paymentIntent.metadata.shopify_order_id),
   });
 
-  if (session.payment_status !== "paid") {
-    logWebhook("Skipping unpaid checkout session", {
-      sessionId: session.id,
-      paymentStatus: session.payment_status,
-    });
-    return { received: true, skipped: "payment_not_paid" };
+  if (paymentIntent.status !== "succeeded") {
+    return { received: true, skipped: "payment_not_succeeded" };
   }
 
-  if (session.metadata?.shopify_order_id) {
-    logWebhook("Checkout session already processed", {
-      sessionId: session.id,
-      shopifyOrderId: session.metadata.shopify_order_id,
-      shopifyOrderName: session.metadata.shopify_order_name,
+  if (
+    !paymentIntent.metadata.payment_order_id ||
+    !paymentIntent.metadata.payment_order_items
+  ) {
+    logWebhook("Skipping payment intent without payment order metadata", {
+      paymentIntentId: paymentIntent.id,
     });
+    return { received: true, skipped: "payment_order_metadata_missing" };
+  }
+
+  if (paymentIntent.metadata.shopify_order_id) {
     return {
       received: true,
-      shopifyOrderId: session.metadata.shopify_order_id,
+      shopifyOrderId: paymentIntent.metadata.shopify_order_id,
+      shopifyOrderName: paymentIntent.metadata.shopify_order_name,
     };
   }
 
-  const lineItems = await stripe.checkout.sessions.listLineItems(session.id, {
-    limit: 100,
-  });
-  logWebhook("Retrieved checkout session line items", {
-    sessionId: session.id,
-    lineItemCount: lineItems.data.length,
+  const order = normalizePaymentOrder({
+    items: parsePaymentOrderItemsMetadata(
+      paymentIntent.metadata.payment_order_items,
+    ),
+    customer: {
+      email: paymentIntent.receipt_email ?? undefined,
+      name: paymentIntent.shipping?.name ?? undefined,
+      country: "Australia",
+      address1: paymentIntent.shipping?.address?.line1 ?? undefined,
+      address2: paymentIntent.shipping?.address?.line2 ?? undefined,
+      city: paymentIntent.shipping?.address?.city ?? undefined,
+      state: paymentIntent.shipping?.address?.state ?? undefined,
+      postalCode: paymentIntent.shipping?.address?.postal_code ?? undefined,
+      phone: paymentIntent.shipping?.phone ?? undefined,
+    },
+    shipping: {
+      method:
+        paymentIntent.metadata.shipping_method === "express"
+          ? "express"
+          : "free",
+    },
+    discountCode: paymentIntent.metadata.discount_code,
+    externalReference: paymentIntent.metadata.external_reference,
   });
 
-  const shopifyOrder = await createShopifyOrderFromCheckoutSession({
-    session,
-    lineItems,
-  });
-  logWebhook("Created Shopify order", {
-    sessionId: session.id,
-    shopifyOrderId: shopifyOrder.id,
-    shopifyOrderName: shopifyOrder.name,
-  });
+  if (paymentOrderAmountCents(order) !== paymentIntent.amount) {
+    throw new Error(
+      `PaymentIntent amount ${paymentIntent.amount} does not match payment order amount ${paymentOrderAmountCents(
+        order,
+      )}.`,
+    );
+  }
 
-  await stripe.checkout.sessions.update(session.id, {
+  await stripe.paymentIntents.update(paymentIntent.id, {
     metadata: {
-      ...session.metadata,
-      shopify_order_id: String(shopifyOrder.id),
-      shopify_order_name: shopifyOrder.name,
+      ...paymentIntent.metadata,
+      payment_order_status: "paid",
+      shopify_order_status: "creating",
     },
   });
-  logWebhook("Updated Stripe checkout session metadata", {
-    sessionId: session.id,
-    shopifyOrderId: shopifyOrder.id,
-    shopifyOrderName: shopifyOrder.name,
-  });
 
-  return {
-    received: true,
-    shopifyOrderId: shopifyOrder.id,
-    shopifyOrderName: shopifyOrder.name,
-  };
+  try {
+    const shopifyOrder = await createShopifyOrderFromPaymentIntent({
+      paymentIntent,
+      order,
+    });
+
+    await stripe.paymentIntents.update(paymentIntent.id, {
+      metadata: {
+        ...paymentIntent.metadata,
+        payment_order_status: "order_completed",
+        shopify_order_status: "completed",
+        shopify_order_id: String(shopifyOrder.id),
+        shopify_order_name: shopifyOrder.name,
+      },
+    });
+
+    logWebhook("Created Shopify order from payment intent", {
+      paymentIntentId: paymentIntent.id,
+      shopifyOrderId: shopifyOrder.id,
+      shopifyOrderName: shopifyOrder.name,
+    });
+
+    return {
+      received: true,
+      shopifyOrderId: shopifyOrder.id,
+      shopifyOrderName: shopifyOrder.name,
+    };
+  } catch (error) {
+    await stripe.paymentIntents.update(paymentIntent.id, {
+      metadata: {
+        ...paymentIntent.metadata,
+        payment_order_status: "paid",
+        shopify_order_status: "failed",
+        shopify_order_error:
+          error instanceof Error ? error.message.slice(0, 500) : "unknown",
+      },
+    });
+
+    throw error;
+  }
 }
 
-async function fulfillCheckoutSessionOnce(sessionId: string) {
-  const pendingFulfillment = checkoutSessionFulfillments.get(sessionId);
+async function fulfillPaymentIntentOnce(paymentIntentId: string) {
+  const pendingFulfillment = paymentIntentFulfillments.get(paymentIntentId);
   if (pendingFulfillment) {
-    logWebhook("Waiting for checkout session fulfillment already in progress", {
-      sessionId,
+    logWebhook("Waiting for payment intent fulfillment already in progress", {
+      paymentIntentId,
     });
     return pendingFulfillment;
   }
 
-  const fulfillment = fulfillCheckoutSession(sessionId).finally(() => {
-    checkoutSessionFulfillments.delete(sessionId);
+  const fulfillment = fulfillPaymentIntent(paymentIntentId).finally(() => {
+    paymentIntentFulfillments.delete(paymentIntentId);
   });
-  checkoutSessionFulfillments.set(sessionId, fulfillment);
+  paymentIntentFulfillments.set(paymentIntentId, fulfillment);
 
   return fulfillment;
 }
@@ -157,50 +209,28 @@ export async function POST(request: Request) {
   });
 
   try {
-    if (event.type === "checkout.session.completed") {
-      const eventSession = event.data.object as Stripe.Checkout.Session;
-      logWebhook("Processing checkout session", {
+    if (event.type === "payment_intent.succeeded") {
+      const paymentIntent = event.data.object as Stripe.PaymentIntent;
+      logWebhook("Processing successful payment intent", {
         eventId: event.id,
-        sessionId: eventSession.id,
+        paymentIntentId: paymentIntent.id,
       });
 
-      const result = await fulfillCheckoutSessionOnce(eventSession.id);
+      const result = await fulfillPaymentIntentOnce(paymentIntent.id);
       return Response.json(result);
     }
 
-    if (event.type === "payment_intent.succeeded") {
+    if (event.type === "payment_intent.payment_failed") {
       const paymentIntent = event.data.object as Stripe.PaymentIntent;
-      logWebhook("Looking for checkout session from payment intent", {
-        eventId: event.id,
-        paymentIntentId: paymentIntent.id,
+      await stripe.paymentIntents.update(paymentIntent.id, {
+        metadata: {
+          ...paymentIntent.metadata,
+          payment_order_status: "payment_failed",
+        },
       });
-
-      const sessions = await stripe.checkout.sessions.list({
-        payment_intent: paymentIntent.id,
-        limit: 1,
-      });
-
-      const session = sessions.data[0];
-      if (!session) {
-        logWebhook("No checkout session found for payment intent", {
-          eventId: event.id,
-          paymentIntentId: paymentIntent.id,
-        });
-        return Response.json({
-          received: true,
-          skipped: "checkout_session_not_found",
-        });
-      }
-
-      logWebhook("Skipping payment intent fulfillment; checkout session event handles it", {
-        eventId: event.id,
-        paymentIntentId: paymentIntent.id,
-        sessionId: session.id,
-      });
-
       return Response.json({
         received: true,
-        skipped: "handled_by_checkout_session_completed",
+        skipped: "payment_failed_recorded",
       });
     }
 

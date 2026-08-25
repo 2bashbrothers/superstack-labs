@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 import {
   MAX_ORDER_QUANTITY,
@@ -8,6 +8,7 @@ import {
   slugify,
   type PricingRow,
 } from "@/lib/pricing";
+import { applyDiscount, type AppliedDiscount } from "@/lib/discounts";
 
 export type PaymentOrderItemInput = {
   slug: string;
@@ -38,6 +39,7 @@ export type PaymentOrderInput = {
   items?: PaymentOrderItemInput[];
   customer?: PaymentCustomerInput;
   shipping?: PaymentShippingInput;
+  discountCode?: string;
   externalReference?: string;
 };
 
@@ -59,6 +61,7 @@ export type TrustedPaymentOrder = {
     label: string;
     amount: number;
   };
+  discount?: AppliedDiscount;
   externalReference: string;
   currency: "aud";
   subtotal: number;
@@ -173,6 +176,10 @@ export function normalizePaymentOrder(input: PaymentOrderInput): TrustedPaymentO
     ...shippingMethods[shippingMethod],
   };
   const subtotal = resolved.reduce((sum, item) => sum + item.lineTotal, 0);
+  const discount = applyDiscount({
+    code: input.discountCode,
+    subtotal,
+  });
 
   return {
     items: resolved,
@@ -190,10 +197,11 @@ export function normalizePaymentOrder(input: PaymentOrderInput): TrustedPaymentO
       phone: clean(customer.phone, 60),
     },
     shipping,
+    discount,
     externalReference: clean(input.externalReference, 120),
     currency: "aud",
     subtotal,
-    total: subtotal + shipping.amount,
+    total: Math.max(0, subtotal - (discount?.amount ?? 0) + shipping.amount),
   };
 }
 
@@ -251,6 +259,25 @@ export function verifyPaymentOrderToken(token: string): TrustedPaymentOrder {
     })),
     customer: decoded.order.customer,
     shipping: decoded.order.shipping,
+    discountCode: decoded.order.discount?.code,
     externalReference: decoded.order.externalReference,
   });
+}
+
+export function getPaymentOrderId(token: string) {
+  return createHash("sha256").update(token).digest("hex").slice(0, 32);
+}
+
+export function paymentOrderItemsMetadata(order: TrustedPaymentOrder) {
+  return order.items
+    .map((item) => `${item.slug}:${item.quantity}`)
+    .join(",");
+}
+
+export function parsePaymentOrderItemsMetadata(value?: string | null) {
+  return parseOrderItemsParam(value ?? undefined);
+}
+
+export function paymentOrderAmountCents(order: TrustedPaymentOrder) {
+  return Math.round(order.total * 100);
 }
