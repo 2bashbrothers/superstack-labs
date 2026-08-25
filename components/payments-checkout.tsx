@@ -123,6 +123,7 @@ export function PaymentsCheckout({
   );
   const [activeOrderToken, setActiveOrderToken] = useState(orderToken);
   const [summaryOpen, setSummaryOpen] = useState(true);
+  const [detailsSummaryOpen, setDetailsSummaryOpen] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   const [paymentOrderError, setPaymentOrderError] = useState("");
   const [discountError, setDiscountError] = useState("");
@@ -185,6 +186,7 @@ export function PaymentsCheckout({
         setAppliedDiscount(paymentOrder.order.discount);
         setDiscountCode(paymentOrder.order.discount?.code ?? discountCode);
         setConfirmed(true);
+        setDetailsSummaryOpen(false);
       } catch (error) {
         setPaymentOrderError(
           error instanceof Error
@@ -407,19 +409,21 @@ export function PaymentsCheckout({
         </div>
       </header>
 
-      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(25rem,34rem)]">
-      <aside className="order-1 border-b border-border bg-white px-5 sm:px-8 lg:order-2 lg:border-b-0 lg:border-l lg:px-10 lg:py-12">
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(25rem,34rem)] ">
+      <aside className="order-1 border-b border-border bg-white px-5 sm:px-8 lg:order-2 lg:border-b-0 lg:border-l lg:px-10 lg:py-12 md:h-[calc(100vh-54px)]">
         {orderSummary}
       </aside>
 
       <section className="order-2 px-5 py-8 sm:px-8 lg:order-1 lg:px-12 lg:py-12">
-        <div className="mx-auto flex max-w-3xl flex-col gap-9">
+        <div className="mx-auto flex max-w-3xl flex-col gap-6">
           <header className="flex flex-col gap-3">
             <p className="label-technical">Secure checkout</p>
-            <h1 className="text-3xl font-semibold tracking-tight">Checkout</h1>
+            {/* <h1 className="text-3xl font-semibold tracking-tight">Checkout</h1> */}
           </header>
 
           <FieldGroup className="gap-6 sm:gap-7">
+            {!confirmed ? (
+              <>
             <section className="space-y-3">
               <div className="space-y-1 text-left border-b border-border pb-3">
                 <div className="flex items-center gap-3">
@@ -538,20 +542,22 @@ export function PaymentsCheckout({
                     />
                   </Field>
 
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.95fr)] gap-2 sm:gap-4">
-                    <Field data-invalid={!!errors.city || undefined}>
-                      <FieldLabel htmlFor="payment-city" className="text-xs font-semibold sm:text-sm">
-                        City
-                      </FieldLabel>
-                      <Input
-                        id="payment-city"
-                        value={city}
-                        onChange={(event) => setCity(event.target.value)}
-                        className="h-10 px-2 sm:h-11 sm:px-2.5 bg-white"
-                        aria-invalid={!!errors.city || undefined}
-                      />
-                      <FieldError>{errors.city}</FieldError>
-                    </Field>
+                  <Field data-invalid={!!errors.city || undefined}>
+                    <FieldLabel htmlFor="payment-city" className="text-xs font-semibold sm:text-sm">
+                      City
+                    </FieldLabel>
+                    <Input
+                      id="payment-city"
+                      value={city}
+                      onChange={(event) => setCity(event.target.value)}
+                      className="h-10 px-2 sm:h-11 sm:px-2.5 bg-white"
+                      aria-invalid={!!errors.city || undefined}
+                    />
+                    <FieldError>{errors.city}</FieldError>
+                  </Field>
+
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 sm:gap-4">
+                    
                     <Field data-invalid={!!errors.state || undefined}>
                       <FieldLabel htmlFor="payment-state" className="text-xs font-semibold sm:text-sm">
                         State / Province
@@ -710,6 +716,76 @@ export function PaymentsCheckout({
                 })}
               </div>
             </section>
+              </>
+            ) : (
+              <section className="rounded-lg border border-border bg-white">
+                <button
+                  type="button"
+                  onClick={() => setDetailsSummaryOpen((value) => !value)}
+                  className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left"
+                  aria-expanded={detailsSummaryOpen}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-3">
+                    {detailsSummaryOpen ? (
+                      <ChevronUpIcon className="size-4 shrink-0 text-primary" />
+                    ) : (
+                      <ChevronDownIcon className="size-4 shrink-0 text-primary" />
+                    )}
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold">
+                        Contact and delivery
+                      </span>
+                      <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                        {email} - {shipping.label}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-xs font-semibold text-primary">
+                    {detailsSummaryOpen ? "Hide" : "Show"}
+                  </span>
+                </button>
+
+                {detailsSummaryOpen ? (
+                  <div className="grid gap-4 border-t border-border px-4 py-4 text-sm sm:grid-cols-2">
+                    <div>
+                      <h3 className="font-medium">Contact</h3>
+                      <p className="mt-1 text-muted-foreground">{email}</p>
+                      <p className="mt-1 text-muted-foreground">{phone}</p>
+                    </div>
+                    <div>
+                      <h3 className="font-medium">Delivery</h3>
+                      <p className="mt-1 text-muted-foreground">
+                        {firstName} {lastName}
+                      </p>
+                      <p className="mt-1 text-muted-foreground">
+                        {[address1, address2, city, state, postalCode, country]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </p>
+                      <p className="mt-1 text-muted-foreground">
+                        {shipping.label}
+                        {appliedDiscount ? ` - ${appliedDiscount.label}` : ""}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setConfirmed(false);
+                          setDetailsSummaryOpen(true);
+                          setActiveOrderToken(orderToken);
+                          setPaymentOrderError("");
+                        }}
+                        className="h-10 bg-white"
+                      >
+                        Edit contact and delivery
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+            )}
 
             <section className="space-y-4">
               <div className="space-y-1 text-left">

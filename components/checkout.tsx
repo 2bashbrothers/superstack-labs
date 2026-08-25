@@ -123,7 +123,7 @@ export function Checkout({
               theme: "stripe" as const,
               variables: {
                 borderRadius: "8px",
-                colorPrimary: "hsl(130, 100%, 18%)",
+                colorPrimary: "hsl(0, 0%, 17%)",
                 fontFamily:
                   "Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
               },
