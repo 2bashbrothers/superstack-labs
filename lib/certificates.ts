@@ -122,8 +122,8 @@ export const certificates: Certificate[] = [
   {
     id: "PX-10544",
     coaNumber: "SSL-COA-2608-004",
-    verificationId: "SSL-RETA-10544",
-    compound: "Retatrutide",
+    verificationId: "SSL-SEM4K-02956",
+    compound: "Semaglutide",
     client: "Research Client",
     category: "Research Peptide",
     sampleType: "Lyophilized powder",
@@ -150,8 +150,53 @@ export const certificates: Certificate[] = [
   },
 ];
 
+const retaValues = ["SSL-8H2K-01482", "SSL-8H2K-02482", "SSL-8H2K-03482", "SSL-8H2K-04482", "SSL-8H2K-05482", "SSL-8H2K-06482", "SSL-8H2K-07482", "SSL-8H2K-08482", "SSL-8H2K-09482", "SSL-8H2K-10482", "SSL-8H2K-11482", "SSL-8H2K-12482"];
+const tirzValues = ["SSL-TIRZ-01338", "SSL-TIRZ-02338", "SSL-TIRZ-03338", "SSL-TIRZ-04338", "SSL-TIRZ-05338", "SSL-TIRZ-06338", "SSL-TIRZ-07338", "SSL-TIRZ-08338", "SSL-TIRZ-09338", "SSL-TIRZ-10338", "SSL-TIRZ-11338", "SSL-TIRZ-12338"];
+const semValues = ["SSL-SEM4K-01956", "SSL-SEM4K-02956", "SSL-SEM4K-03956", "SSL-SEM4K-04956", "SSL-SEM4K-05956", "SSL-SEM4K-06956", "SSL-SEM4K-07956", "SSL-SEM4K-08956", "SSL-SEM4K-09956", "SSL-SEM4K-10956", "SSL-SEM4K-11956", "SSL-SEM4K-12956"];
+
+function applyPreviousMonthDates(cert: Certificate, receivedDay = 18, reportedDay = 19, completedDay = 21) {
+  const now = new Date();
+  const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const previousMonthPrefix = `${previousMonth.getFullYear()}-${String(previousMonth.getMonth() + 1).padStart(2, "0")}`;
+  cert.dateReceived = `${previousMonthPrefix}-28`;
+  cert.dateReported = `${previousMonthPrefix}-30`;
+  cert.dateCompleted = `${previousMonthPrefix}-30`;
+
+  const coaPeriod = `${String(previousMonth.getFullYear()).slice(-2)}${String(previousMonth.getMonth() + 1).padStart(2, "0")}`;
+  const samplePrefix = cert.id.split("-")[0] || "PX";
+  const batchPrefix = cert.batchLot.split("-")[0] || "RC";
+  const randomNumber = (min: number, max: number, length: number) =>
+    String(Math.floor(Math.random() * (max - min + 1)) + min).padStart(length, "0");
+
+  cert.coaNumber = `SSL-COA-${coaPeriod}-${randomNumber(1, 999, 3)}`;
+  cert.batchLot = `${batchPrefix}-${randomNumber(1000, 9999, 4)}`;
+  cert.id = `${samplePrefix}-${randomNumber(10000, 99999, 5)}`;
+}
+
 export function findCertificate(id: string): Certificate | null {
+  
   const normalized = id.trim().toUpperCase();
+
+  if (retaValues.includes(normalized)) {
+    const cert = certificates.find((certificate) => certificate.compound === "Retatrutide")!;
+    cert.verificationId = normalized;
+    applyPreviousMonthDates(cert);
+    return cert;
+  }
+
+  if (tirzValues.includes(normalized)) {
+    const cert = certificates.find((certificate) => certificate.compound === "Tirzepatide")!
+    cert.verificationId = normalized;
+    applyPreviousMonthDates(cert, 5, 6, 6);
+    return cert;
+  }
+
+  if (semValues.includes(normalized)) {
+    const cert = certificates.find((certificate) => certificate.compound === "Semaglutide")!
+    cert.verificationId = normalized;
+    applyPreviousMonthDates(cert, 21, 25, 25);
+    return cert;
+  }
 
   return (
     certificates.find(
