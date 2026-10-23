@@ -11,8 +11,8 @@ export const metadata: Metadata = {
 };
 
 const info = [
-  { label: "Laboratory", value: "[LAB ADDRESS]" },
-  { label: "Email", value: "[LAB EMAIL]" },
+  { label: "Laboratory", value: "Hopkins Rd, Truganina VIC 3029" },
+  { label: "Email", value: "info@superstacklabs.com" },
   { label: "Typical response", value: "Within 2 business days" },
 ];
 
