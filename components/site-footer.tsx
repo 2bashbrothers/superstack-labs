@@ -24,8 +24,7 @@ const columns = [
     heading: "Information",
     links: [
       { title: "Sample Submission", href: "/contact" },
-      { title: "Terms", href: "#" },
-      { title: "Privacy", href: "#" },
+      { title: "Terms", href: "#" }
     ],
   },
 ];
