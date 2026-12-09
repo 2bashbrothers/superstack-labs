@@ -4,7 +4,7 @@ import { site } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
-  description: "How Superstack Analytical collects, uses, and protects information.",
+  description: "How Super Stack Labs collects, uses, and protects information.",
 };
 
 const sections = [
@@ -24,7 +24,7 @@ export default function PrivacyPage() {
       <article className="mx-auto max-w-3xl">
         <header className="mb-12 border-b border-border pb-8">
           <p className="mb-3 text-sm font-medium uppercase tracking-[0.16em] text-primary">
-            Superstack Analytical
+            Super Stack Labs
           </p>
           <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
             Privacy Policy
@@ -33,7 +33,7 @@ export default function PrivacyPage() {
             Effective date: December 9, 2026
           </p>
           <p className="mt-6 text-base leading-7 text-muted-foreground">
-            This Privacy Policy explains how Superstack Analytical ("Superstack," "we," "us," or "our") handles information when you use our mobile applications, websites, and related services (together, the “Services”).
+            This Privacy Policy explains how Super Stack Labs ("Super Stack Labs," "we," "us," or "our") handles information when you use our mobile applications, websites, and related services (together, the “Services”).
           </p>
         </header>
 
@@ -91,13 +91,13 @@ export default function PrivacyPage() {
 
           <section aria-labelledby="international">
             <h2 id="international" className="mb-3 text-xl font-semibold text-foreground">International visitors</h2>
-            <p>Superstack is based in Canada. If you use the Services from another country, your information may be processed in Canada or in other locations where our service providers operate, subject to applicable data protection laws.</p>
+            <p>Super Stack Labs is based in Canada. If you use the Services from another country, your information may be processed in Canada or in other locations where our service providers operate, subject to applicable data protection laws.</p>
           </section>
 
           <section aria-labelledby="changes-contact">
             <h2 id="changes-contact" className="mb-3 text-xl font-semibold text-foreground">Changes and contact</h2>
             <p>We may update this Policy from time to time. We will post the updated version on this page and change the effective date above. For privacy questions or requests, contact us at <a className="text-primary underline underline-offset-4" href={`mailto:${site.email}`}>{site.email}</a>.</p>
-            <p className="mt-3">Superstack Analytical<br />{site.address}</p>
+            <p className="mt-3">Super Stack Labs<br />{site.address}</p>
           </section>
         </div>
       </article>
